@@ -2,7 +2,6 @@ package dev.kelianmao.mobwalk.client.overlay;
 
 import dev.kelianmao.mobwalk.client.config.Configs;
 
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 /**
@@ -57,7 +56,7 @@ public final class FloodProgressOverlay implements Overlay {
   }
 
   @Override
-  public void render(GuiGraphicsExtractor graphics, DeltaTracker delta) {
+  public void render(GuiGraphicsExtractor graphics) {
     // Same integer-odd-box centre as Hud.extractCrosshair: (w-1)/2 + 0.5.
     double cx = (graphics.guiWidth() - 1) / 2 + 0.5;
     double cy = (graphics.guiHeight() - 1) / 2 + 0.5;

@@ -10,7 +10,7 @@ General project facts live in `[project.md](project.md)`; rules in
 `[../AGENTS.md](../AGENTS.md)`. How overlays are *drawn* lives in
 `[rendering.md](rendering.md)`.
 
-> Version facts below target Minecraft `26.3` and MaLiLib `0.30.2`. Verify
+> Version facts below target Minecraft `26.4.1` and MaLiLib `0.31.1`. Verify
 > class names against the resolved jars when upgrading.
 
 
@@ -23,7 +23,7 @@ Pause → Mods (ModMenu) → Configure → GuiConfigs (MaLiLib GuiConfigsBase)
   → also Configs.saveToDisk() on ClientPlayConnectionEvents.DISCONNECT
 ```
 
-- **MaLiLib** `0.30.2` (`fi.dy.masa.malilib.`*) is the settings UI and JSON
+- **MaLiLib** `0.31.1` (`fi.dy.masa.malilib.`*) is the settings UI and JSON
 persistence stack. Loom uses plain `implementation` (non-remapping); ModMenu is
 `compileOnly` + `localRuntime` so Configure appears in `runClient` without
 bundling ModMenu into the jar.

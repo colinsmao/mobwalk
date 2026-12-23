@@ -5,22 +5,25 @@ import dev.kelianmao.mobwalk.client.surface.CollisionSurfaceOverlay;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalDouble;
 
 import dev.kelianmao.mobwalk.MobWalk;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.CompactVectorArray;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
@@ -28,8 +31,10 @@ import org.joml.Vector4f;
 import org.lwjgl.system.MemoryUtil;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.MappableRingBuffer;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.DebugPrimitiveRenderPipelineVariant;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
@@ -38,8 +43,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderPassRenderContext;
 
 /**
  * Registry and render dispatch for {@link WorldOverlay} widgets.
@@ -52,25 +57,34 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 public final class WorldOverlayManager {
   private static final List<WorldOverlay> OVERLAYS = new ArrayList<>();
 
-  // Reuses vanilla's filled debug pipeline (QUADS + POSITION_COLOR). Depth test
-  // is disabled (withDepthStencilState empty) so the flat tops/borders draw
-  // THROUGH solid geometry — a debug aid that reveals surfaces buried inside
-  // blocks (e.g. occlusion bugs).
-  private static final RenderPipeline FILLED = RenderPipelines.register(
-    RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
+  // POSITION_COLOR quads, translucent, no depth test, so tops and borders draw
+  // through solid geometry. Registered through dynamicPipeline so the shader
+  // reload precompiles it; a pipeline built and never cached throws from
+  // getCompiledPipeline.
+  private static final RenderPipeline FILLED = RenderPipelines.dynamicPipeline(
+    "filled",
+    "mobwalk_world_overlay",
+    ignored -> RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
       .withLocation(Identifier.fromNamespaceAndPath(MobWalk.MOD_ID, "pipeline/world_overlay_filled"))
+      .withBindGroupLayout(BindGroupLayouts.PROJECTION)
+      .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+      .withVertexShader("core/position_color")
+      .withFragmentShader("core/position_color")
+      .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
+      .withCull(false)
+      .withPrimitiveTopology(PrimitiveTopology.QUADS)
+      .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
       .withDepthStencilState(Optional.empty())
       .build()
   );
 
-  // Depth-tested layer for skirts + non-crouch tops. Keeps DEBUG_FILLED_SNIPPET's
-  // depth state (LEQUAL, writeDepth=false). Drawn after translucent terrain so
-  // ice/glass/honey stay in the color buffer and the half-alpha fill composites
-  // on top; opaque terrain still occludes via the depth test.
-  private static final RenderPipeline SKIRT = RenderPipelines.register(
-    RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
-      .withLocation(Identifier.fromNamespaceAndPath(MobWalk.MOD_ID, "pipeline/world_overlay_skirt"))
-      .build()
+  // Same debug quad pipeline vanilla uses: translucent, depth test
+  // GREATER_THAN_OR_EQUAL, writeDepth false. Opaque terrain still occludes.
+  // With Improved Transparency off this draw follows translucent terrain, so
+  // ice/glass/honey stay under the fill. With it on, the later OIT composite
+  // covers the paint (accepted limitation).
+  private static final RenderPipeline SKIRT = RenderPipelines.debugPrimitive(
+    new RenderPipelines.DebugPrimitiveParameters(DebugPrimitiveRenderPipelineVariant.QUADS, null)
   );
 
   private static final Vector4f COLOR_MODULATOR = new Vector4f(1f, 1f, 1f, 1f);
@@ -87,6 +101,12 @@ public final class WorldOverlayManager {
 
   private static boolean usePressedLastTick = false;
 
+  // rotate() fences, and the encoder rejects a fence while END_MAIN's pass is
+  // still open. Set when a layer uploaded this frame; AFTER_RENDER_PASS consumes it.
+  private static boolean rotateFill;
+  private static boolean rotateSkirt;
+  private static boolean rotateBeam;
+
   // The collision-surface widget instance, exposed so MobWalkClient's scroll
   // handler can adjust its flood radius.
   private static CollisionSurfaceOverlay collisionSurface;
@@ -99,13 +119,15 @@ public final class WorldOverlayManager {
     register(collisionSurface);
 
     LevelExtractionEvents.END_EXTRACTION.register(WorldOverlayManager::extract);
-    // Draw at END_MAIN, after vanilla closes its main render pass: the 26.3
-    // command encoder allows one open pass, and the translucent-terrain
-    // callbacks run inside vanilla's. Ice/glass/honey (classic or Improved
-    // Transparency) are already in the color buffer, so our half-alpha fill
-    // composites on top. Depth-tested SKIRT fails against water's written
-    // depth, so pond bottoms need crouch (depth-off FILLED) to show through.
+    // END_MAIN is inside the open main pass. With Improved Transparency off,
+    // translucent terrain, clouds, weather, and the world border are already
+    // drawn, so the half-alpha fill composites on top of ice/glass/honey.
+    // Depth-tested SKIRT fails against water's written depth, so pond bottoms
+    // need crouch (depth-off FILLED) to show through. Draw into that pass.
+    // With Improved Transparency on, the OIT composite runs after this callback
+    // and blends water, slime, and ice over the paint. Accepted 26.4 limitation.
     LevelRenderEvents.END_MAIN.register(WorldOverlayManager::draw);
+    LevelRenderEvents.AFTER_RENDER_PASS.register(context -> rotatePending());
     // Free GPU resources at shutdown. We use CLIENT_STOPPING rather than a
     // GameRenderer#close mixin to avoid mixin plumbing; trade-off: buffers
     // are freed at shutdown, not on a mid-session renderer reload.
@@ -143,7 +165,7 @@ public final class WorldOverlayManager {
     }
   }
 
-  private static void draw(LevelRenderContext context) {
+  private static void draw(LevelRenderPassRenderContext context) {
     List<WorldOverlay> visible = new ArrayList<>();
     for (WorldOverlay overlay : OVERLAYS) {
       if (overlay.isVisible()) {
@@ -154,12 +176,10 @@ public final class WorldOverlayManager {
       return;
     }
 
-    PoseStack matrices = context.poseStack();
+    // poseStack() lives on the submit context only. A fresh stack plus the
+    // camera translate is the whole transform this draw applies.
+    PoseStack matrices = new PoseStack();
     Vec3 camera = context.levelState().cameraRenderState.pos;
-
-    // Overlays emit vertices in absolute world coords; translate by -camera
-    // to make them camera-relative, matching the world renderer.
-    matrices.pushPose();
     matrices.translate(-camera.x, -camera.y, -camera.z);
 
     Matrix4fc pose = matrices.last().pose();
@@ -170,19 +190,13 @@ public final class WorldOverlayManager {
       overlay.emit(pose, fill, skirt, beam);
     }
 
-    matrices.popPose();
-
     // Fill (depth-off tops) → skirts (depth-tested) → beams (depth-off, last):
     // beams composite over skirts so opaque hole beams are not overdrawn.
-    // One RenderPass for every layer: 26.3's command encoder rejects
-    // createRenderPass while a pass is still open.
-    Minecraft client = Minecraft.getInstance();
+    // All three draw into vanilla's still-open pass, switching pipeline between them.
     Batch fillBatch = null;
     Batch skirtBatch = null;
     Batch beamBatch = null;
-    // Ring-buffer rotate() creates a fence, which the encoder rejects while any
-    // pass is open, so cleanup rotates only once our pass has closed.
-    boolean passClosed = true;
+    boolean drew = false;
     try {
       fillBatch = prepare(fillLayer);
       skirtBatch = prepare(skirtLayer);
@@ -198,23 +212,37 @@ public final class WorldOverlayManager {
       Matrix4f modelView = new Matrix4f(RenderSystem.getModelViewStack());
       GpuBufferSlice dynamicTransforms = RenderSystem.getDynamicUniforms()
         .writeTransform(modelView, COLOR_MODULATOR, MODEL_OFFSET, TEXTURE_MATRIX);
-      passClosed = false;
-      try (RenderPass renderPass = RenderSystem.getDevice()
-          .createCommandEncoder()
-          .createRenderPass(
-            () -> MobWalk.MOD_ID + " world overlay rendering",
-            client.gameRenderer.mainRenderTarget().getColorTextureView(), Optional.empty(),
-            client.gameRenderer.mainRenderTarget().getDepthTextureView(), OptionalDouble.empty())) {
-        drawBatch(renderPass, fillBatch, dynamicTransforms);
-        drawBatch(renderPass, skirtBatch, dynamicTransforms);
-        drawBatch(renderPass, beamBatch, dynamicTransforms);
-      }
-      passClosed = true;
+      RenderPass renderPass = context.renderPass();
+      drawBatch(renderPass, fillBatch, dynamicTransforms);
+      drawBatch(renderPass, skirtBatch, dynamicTransforms);
+      drawBatch(renderPass, beamBatch, dynamicTransforms);
+      drew = true;
     } finally {
-      closeBatch(fillBatch, passClosed);
-      closeBatch(skirtBatch, passClosed);
-      closeBatch(beamBatch, passClosed);
+      closeBatch(fillBatch);
+      closeBatch(skirtBatch);
+      closeBatch(beamBatch);
+      if (drew) {
+        rotateFill = fillBatch != null;
+        rotateSkirt = skirtBatch != null;
+        rotateBeam = beamBatch != null;
+      }
     }
+  }
+
+  // The pass END_MAIN drew into has closed. Advance any ring slot that uploaded.
+  private static void rotatePending() {
+    if (rotateFill) {
+      fillLayer.rotate();
+    }
+    if (rotateSkirt) {
+      skirtLayer.rotate();
+    }
+    if (rotateBeam) {
+      beamLayer.rotate();
+    }
+    rotateFill = false;
+    rotateSkirt = false;
+    rotateBeam = false;
   }
 
   // build() returns null when nothing was emitted into this layer's buffer;
@@ -227,7 +255,7 @@ public final class WorldOverlayManager {
     }
 
     MeshData.DrawState drawParameters = builtBuffer.drawState();
-    VertexFormat format = drawParameters.format();
+    VertexFormat format = layer.pipeline.getVertexFormatBinding(0);
     GpuBuffer vertices = upload(layer, drawParameters, format, builtBuffer);
 
     GpuBuffer indices;
@@ -235,14 +263,24 @@ public final class WorldOverlayManager {
     boolean closeIndices = false;
     RenderPipeline pipeline = layer.pipeline;
     if (pipeline.getPrimitiveTopology() == PrimitiveTopology.QUADS) {
-      builtBuffer.sortQuads(layer.allocator, RenderSystem.getProjectionType().vertexSorting());
-      indices = RenderSystem.getDevice().createBuffer(
-        () -> MobWalk.MOD_ID + " world overlay indices",
-        GpuBuffer.USAGE_INDEX,
-        builtBuffer.indexBuffer()
-      );
+      // sortQuads decodes terrain per-face vertices. These are POSITION_COLOR
+      // quads, so the centroids come from the generic decoder and the sorted
+      // index buffer is uploaded on its own.
+      int quadCount = drawParameters.vertexCount() / 4;
+      CompactVectorArray centroids = new CompactVectorArray(quadCount);
+      MeshData.decodeQuadCentroids(
+        builtBuffer.vertexBuffer(), drawParameters.vertexCount(), format, centroids, 0);
+      MeshData.SortState sorted = new MeshData.SortState(centroids, drawParameters.indexType());
+      try (ByteBufferBuilder.Result indexResult = sorted.buildSortedIndexBuffer(
+          layer.allocator, RenderSystem.getProjectionType().vertexSorting())) {
+        indices = RenderSystem.getDevice().createBuffer(
+          () -> MobWalk.MOD_ID + " world overlay indices",
+          GpuBuffer.USAGE_INDEX,
+          indexResult.byteBuffer()
+        );
+      }
       closeIndices = true;
-      indexType = builtBuffer.drawState().indexType();
+      indexType = sorted.indexType();
     } else {
       RenderSystem.AutoStorageIndexBuffer shapeIndexBuffer = RenderSystem.getSequentialBuffer(pipeline.getPrimitiveTopology());
       indices = shapeIndexBuffer.getBuffer(drawParameters.indexCount());
@@ -256,7 +294,8 @@ public final class WorldOverlayManager {
     if (batch == null) {
       return;
     }
-    renderPass.setPipeline(RenderSystem.getCompiledPipeline(batch.layer.pipeline));
+    renderPass.setPipeline(RenderSystem.getCompiledPipeline(
+      batch.layer.pipeline, renderPass.activeSubpass()));
     RenderSystem.bindDefaultUniforms(renderPass);
     renderPass.setUniform("DynamicTransforms", dynamicTransforms);
     renderPass.setVertexBuffer(0, batch.vertices.slice());
@@ -264,10 +303,11 @@ public final class WorldOverlayManager {
     renderPass.drawIndexed(batch.drawParameters.indexCount(), 1, 0, 0, 0);
   }
 
-  // Skipping rotate() after a failed draw reuses the current ring slot next
-  // frame; that only costs a fence wait, and it keeps cleanup from throwing
-  // over the original exception.
-  private static void closeBatch(Batch batch, boolean rotate) {
+  // Index and mesh closes are CPU-side. Ring rotate waits for AFTER_RENDER_PASS:
+  // skipping it after a failed draw reuses the current slot next frame, which
+  // only costs a fence wait, and keeps cleanup from throwing over the original
+  // exception.
+  private static void closeBatch(Batch batch) {
     if (batch == null) {
       return;
     }
@@ -275,9 +315,6 @@ public final class WorldOverlayManager {
       batch.indices.close();
     }
     batch.builtBuffer.close();
-    if (rotate) {
-      batch.layer.vertexBuffer.rotate();
-    }
   }
 
   private static GpuBuffer upload(Layer layer, MeshData.DrawState drawParameters, VertexFormat format, MeshData builtBuffer) {
@@ -328,6 +365,12 @@ public final class WorldOverlayManager {
         buffer = new BufferBuilder(allocator, pipeline.getPrimitiveTopology(), pipeline.getVertexFormatBinding(0));
       }
       return buffer;
+    }
+
+    void rotate() {
+      if (vertexBuffer != null) {
+        vertexBuffer.rotate();
+      }
     }
 
     void close() {

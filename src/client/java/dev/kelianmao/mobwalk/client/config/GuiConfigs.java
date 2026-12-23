@@ -413,8 +413,12 @@ public final class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
           }
         }
         this.resetButton.setEnabled(Configs.configTableIsModified(this.table));
+        return true;
       });
-      this.addButton(this.resetButton, (btn, mouseButton) -> this.armReset());
+      this.addButton(this.resetButton, (btn, mouseButton) -> {
+        this.armReset();
+        return true;
+      });
     }
 
     private void armReset() {
@@ -454,8 +458,14 @@ public final class GuiConfigs extends GuiConfigsBase implements IConfigGuiAllTab
         this.confirmButton.setX(Math.max(this.getX(), leftX));
       }
 
-      this.addButton(this.cancelButton, (btn, mouseButton) -> this.disarmReset(false));
-      this.addButton(this.confirmButton, (btn, mouseButton) -> this.disarmReset(true));
+      this.addButton(this.cancelButton, (btn, mouseButton) -> {
+        this.disarmReset(false);
+        return true;
+      });
+      this.addButton(this.confirmButton, (btn, mouseButton) -> {
+        this.disarmReset(true);
+        return true;
+      });
 
       int right = Math.max(
         this.cancelButton.getX() + this.cancelButton.getWidth(),

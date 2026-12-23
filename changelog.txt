@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.1.2
+Date: 22. 12. 2026
+  Changes:
+    - Updated for Minecraft 26.4.
+  Graphics:
+    - Known issue: Improved Transparency can make painted surfaces harder to see through ice, slime blocks, or water. If this happens, try turning it off in Video Settings.
+---------------------------------------------------------------------------------------------------
 Version: 1.1.1
 Date: 30. 09. 2026
   Changes:
