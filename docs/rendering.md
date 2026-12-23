@@ -7,7 +7,7 @@ guidance (versions, build/run, conventions, git) lives in
 source files. This doc captures the subsystem design and the API facts that the
 compiler and stale training data won't hand you.
 
-> All version-specific facts below are for Minecraft `26.3`. The rendering API
+> All version-specific facts below are for Minecraft `26.4.1`. The rendering API
 > churns hard between releases, so **verify class/package names against the
 > resolved jars and live docs** (<https://docs.fabricmc.net/develop>,
 > <https://maven.fabricmc.net/docs>), not memory.
@@ -34,11 +34,11 @@ Config UI, persistence, and MaLiLib option types live in
   `attachElementBefore(VanillaHudElements.CHAT, id, element)`) so the overlay
   inherits that element's render condition (respects the F1 "hide HUD" toggle).
   `addFirst`/`addLast` do not inherit one.
-- The `HudElement` functional method in `26.3` is
-  `extractRenderState(GuiGraphicsExtractor, DeltaTracker)` (attached as
-  `OverlayManager::render`).
+- The `HudElement` functional method is
+  `extractRenderState(GuiGraphicsExtractor)` (attached as
+  `OverlayManager::render`). Frame delta lives on `Updatable.update`.
 - **Framework:** `Overlay` is a small interface (`id()`,
-  `render(GuiGraphicsExtractor, DeltaTracker)`, `isVisible()`).
+  `render(GuiGraphicsExtractor)`, `isVisible()`).
   `OverlayManager.bootstrap()` registers built-in widgets and attaches a
   **single** root HUD element whose render iterates visible overlays. New HUD
   widgets implement `Overlay` and call `OverlayManager.register(...)` — one line.
@@ -68,24 +68,34 @@ Config UI, persistence, and MaLiLib option types live in
 - Rendering is split into an **extraction** phase (read game state into an
   immutable snapshot) and a **drawing** phase (emit geometry). Register
   `LevelExtractionEvents.END_EXTRACTION` and
-  `LevelRenderEvents.END_MAIN`. The drawing context is
-  `LevelRenderContext` (`poseStack()`, `levelState().cameraRenderState.pos`).
-- **Draw at `END_MAIN`, after vanilla closes its main render pass.** The 26.3
-  command encoder holds one open pass at a time, and the terrain callbacks
-  (`AFTER_TRANSLUCENT_TERRAIN` etc.) run inside vanilla's pass, so the overlay
-  opens its own pass only once that one is submitted. `END_MAIN` fires on both
-  the classic and the Improved Transparency paths.
-- **Ice/glass/honey composite under the fill.** Translucent block bodies are
-  already in the color buffer; the overlay then blends on top at full authored
-  alpha (`FILL_ALPHA` etc.), with SKIRT on `DEBUG_FILLED_SNIPPET` depth state
-  (LEQUAL, `writeDepth=false`) so opaque terrain still occludes. Water also
-  writes depth in the translucent pass, so a pond bottom in the depth-tested
-  SKIRT layer is hidden until crouch (depth-off `FILLED`). Weather, clouds, the
-  world border, and entity outlines are drawn before the overlay, so the paint
-  sits over them. **Decision recorded:** a single late draw over (a) drawing
-  before translucent terrain (ice/honey overdraw the fill) and (b) dual
-  before+after with scaled alpha (≈2× emit/upload/draw cost; fills read too
-  faint). Through-water without crouch is the lower-priority case.
+  `LevelRenderEvents.END_MAIN`. The pass context is
+  `LevelRenderPassRenderContext` (`renderPass()`,
+  `levelState().cameraRenderState.pos`). `poseStack()` is on
+  `LevelSubmitContext`. The draw builds a fresh `PoseStack` and translates by
+  `-camera`.
+- **Draw at `END_MAIN`, inside the open main pass.** Fill, skirt, and beam go
+  into `context.renderPass()`. Ring-buffer `rotate()` runs on
+  `LevelRenderEvents.AFTER_RENDER_PASS`, after that pass closes (`rotate()`
+  fences, and the encoder rejects a fence while a pass is open).
+- **Improved Transparency off: ice, glass, and honey composite under the fill.**
+  Classic transparency has already drawn those blocks, clouds, weather, and the
+  world border. The overlay blends on top at full authored alpha (`FILL_ALPHA`
+  etc.), with SKIRT on the debug-quad pipeline (`GREATER_THAN_OR_EQUAL`,
+  `writeDepth=false`) so opaque terrain still occludes. Water writes depth in
+  the translucent pass, so a pond bottom in the depth-tested SKIRT layer stays
+  hidden until crouch (depth-off `FILLED`). **Decision recorded:** one draw
+  after classic translucent terrain, rather than a draw before it (ice/honey
+  then cover the fill) or a dual before-and-after with scaled alpha (about 2×
+  emit/upload/draw, and the fills read too faint). Through-water without crouch
+  is the lower-priority case.
+- **Improved Transparency on: known limitation in 26.4.** Water, slime blocks,
+  and ice can obscure the paint. Minecraft blends them over the overlay in
+  the final step of order-independent transparency (`OIT_COMPOSITE`).
+  In 26.3, `END_MAIN` ran after this step. In 26.4, both `END_MAIN` and
+  `AFTER_RENDER_PASS` run before it, as do Fabric’s translucent terrain and
+  feature callbacks. MobWalk keeps a single draw at `END_MAIN` to avoid a
+  mixin targeting `LevelRenderer.executeOit`. Revisit this if Fabric adds a
+  level-render event after the composite.
   - **Honey looks odd (two height layers).** Honey collides as an inset box topped
     at `15/16` and renders/outlines as a full-height translucent body. With
     `visualTopY` the standable paint sits on that outer shell while the true
@@ -103,9 +113,10 @@ Config UI, persistence, and MaLiLib option types live in
   `DebugRenderer`, but a filled ring cannot.)
 - Translate vertices by `-cameraPos` so absolute world coords become
   camera-relative (matching the world renderer).
-- Reuse a vanilla pipeline base (`RenderPipelines.DEBUG_FILLED_SNIPPET`,
-  `QUADS` + `POSITION_COLOR`); only go fully custom for effects vanilla can't do
-  (e.g. through-walls via `withDepthStencilState(Optional.empty())`).
+- The depth-off fill is a `RenderPipelines.dynamicPipeline` (`POSITION_COLOR`,
+  `QUADS`, translucent blend, empty depth state) so `getCompiledPipeline` finds
+  a precompiled pipeline. The depth-on skirt uses `RenderPipelines.debugPrimitive`
+  quads. Through-walls tops use the empty depth state on the fill pipeline.
 - **Flat/zero-thickness shapes must be double-sided** (emit both windings), or
   back-face culling hides them from one side.
 - **Per-click input:** to act once per right-click, edge-detect the use key
@@ -116,15 +127,15 @@ Config UI, persistence, and MaLiLib option types live in
   (mirroring the extract/draw phases) plus `onUseItem(...)` and `onClientTick(...)`
   hooks. The model is
   **immediate-mode** (geometry rebuilt every frame), not retained.
-  `WorldOverlayManager` owns the `LevelRenderEvents` phases, **two** shared
-  pipelines each with its own `BufferBuilder` — a **depth-off `FILLED`** layer
+  `WorldOverlayManager` owns the `LevelRenderEvents` phases, **three** shared
+  layers each with its own `BufferBuilder` — a **depth-off `FILLED`** layer
   (tops/borders through walls), a **depth-on `SKIRT`** layer (occluded by terrain),
   and a **depth-off `BEAM`** layer (beams when `showBeamsThroughWalls` is on,
   drawn last so opaque beams cover skirts; when off, beams share `SKIRT`),
-  so `emit(matrix, fillBuffer, skirtBuffer)` writes into both and each layer
+  so `emit(matrix, fillBuffer, skirtBuffer, beamBuffer)` writes into them and each layer
   batches into one draw call — the `MeshData` → `MappableRingBuffer` upload,
   one shared render pass with a `setPipeline` per layer, then the ring-buffer
-  `rotate()` once that pass is closed (`rotate()` creates a fence, which the
+  `rotate()` on `AFTER_RENDER_PASS` once that pass has closed (`rotate()` creates a fence, which the
   encoder rejects while any pass is open), the use-key rising-edge dispatch, the
   per-tick `onClientTick` dispatch after it, and GPU
   cleanup on
@@ -276,8 +287,10 @@ the published snapshot into `SurfaceEmitter.emit`.
   the configured height, the tip samples the same fade curve and keeps residual alpha
   (e.g. extent 0.5 with height 2 ends at 0.75× fill alpha). Skirts always live in the
   depth-tested `SKIRT` layer, so a step reads as a riser, a real drop as an open wall,
-  and interior skirts on solid-backed floors self-hide. (A **translucent** block writes
-  no depth and so doesn't occlude a skirt — accepted limitation.) Tops/borders draw at
+  and interior skirts on solid-backed floors self-hide. (A **translucent** block that
+  leaves the depth buffer unchanged leaves the skirt visible. With Improved Transparency
+  on, the later composite still paints those blocks over the skirt; see the known
+  limitation above.) Tops/borders draw at
   **true rect bounds**; only the skirts are nudged out by a tiny `SKIRT_OFFSET` (0.002,
   square) to dodge z-fighting the coplanar terrain face (`Y_OFFSET` is likewise 0.002).
   *Skirts are square, not splayed: a trapezoidal/dilated skirt clips the block's upper
@@ -387,7 +400,7 @@ the published snapshot into `SurfaceEmitter.emit`.
   `CollisionSurfaceOverlay` publishes a `volatile` hazard list beside holes;
   `SurfaceEmitter.emitBeams` draws both lists via `emitBeam`.
 
-## `26.3` rendering API names (verified against the resolved jars)
+## `26.4` rendering API names (verified against the resolved jars)
 
 - Draw context is **`net.minecraft.client.gui.GuiGraphicsExtractor`**. Text is
   drawn with **`text(Font, String, x, y, color, dropShadow)`**. Identifiers are
@@ -395,24 +408,35 @@ the published snapshot into `SurfaceEmitter.emit`.
   `Identifier.fromNamespaceAndPath(...)`.
 - The current screen lives on **`Minecraft.getInstance().gui.screen()`** (set
   via `gui.setScreen(...)`).
-- GPU types live in **`com.mojang.renderpearl`**: `RenderPipeline`,
-  `CompiledRenderPipeline`, `PrimitiveTopology`, and `IndexType` under
-  `api.pipeline`; `GpuBuffer` and `GpuBufferSlice` under `api.buffers`;
-  `RenderPass` under `api.commands`; `VertexFormat` under `api.vertex`.
-  `BufferBuilder`, `ByteBufferBuilder`, `MeshData`, and `PoseStack` are in
-  `com.mojang.blaze3d.vertex`. `RenderSystem` is in `com.mojang.blaze3d.systems`.
-- Custom filled pipelines start from **`RenderPipelines.DEBUG_FILLED_SNIPPET`**.
-  Topology is **`PrimitiveTopology.QUADS`**; the vertex format is
+- `RenderPipeline` is **`com.mojang.blaze3d.pipeline.RenderPipeline`**.
+  `VertexFormat` and `DefaultVertexFormat` are **`com.mojang.blaze3d.vertex`**.
+  `RenderPipelines` is **`net.minecraft.client.renderer.pipeline.RenderPipelines`**.
+  `CompiledRenderPipeline`, `PrimitiveTopology`, `IndexType`, `BlendFunction`,
+  and `ColorTargetState` stay under **`com.mojang.renderpearl.api.pipeline`**;
+  `GpuBuffer` and `GpuBufferSlice` under `api.buffers`; `RenderPass` under
+  `api.commands`. `BufferBuilder`, `ByteBufferBuilder`, `MeshData`, and
+  `PoseStack` are in `com.mojang.blaze3d.vertex`. `RenderSystem` is in
+  `com.mojang.blaze3d.systems`.
+- The depth-off fill is registered with **`RenderPipelines.dynamicPipeline`**
+  (`POSITION_COLOR`, `QUADS`, translucent blend, empty depth state). An
+  uncached `builder().build()` pipeline throws from `getCompiledPipeline`.
+  The depth-on skirt is **`RenderPipelines.debugPrimitive`** quads. Topology is
+  **`PrimitiveTopology.QUADS`**; the vertex format is
   **`pipeline.getVertexFormatBinding(0)`**. **`RenderPass.setPipeline`** takes a
-  **`CompiledRenderPipeline`** from **`RenderSystem.getCompiledPipeline`**.
+  **`CompiledRenderPipeline`** from
+  **`RenderSystem.getCompiledPipeline(pipeline, renderPass.activeSubpass())`**.
   **`RenderPass.drawIndexed`** is
   `(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)`. Vertex
-  uploads map through **`GpuBufferSlice.map`**. Dynamic transforms come from
-  **`RenderSystem.getDynamicUniforms()`** (`DynamicGpuData.writeTransform`).
-  The color/depth target is **`client.gameRenderer.mainRenderTarget()`**.
+  uploads map through **`GpuBufferSlice.map`**. Quad order uses
+  **`MeshData.decodeQuadCentroids`** and **`MeshData.SortState`**. Dynamic
+  transforms come from **`RenderSystem.getDynamicUniforms()`**
+  (`writeTransform` on a copied model-view matrix). The color/depth target is
+  **`client.gameRenderer.mainRenderTarget()`**.
 - Level extraction registers on **`LevelExtractionEvents.END_EXTRACTION`**.
-  The draw registers on **`LevelRenderEvents.END_MAIN`**. Fill, skirt, and
-  beam layers share one `RenderPass`, switching pipeline between draws.
+  The draw registers on **`LevelRenderEvents.END_MAIN`** and writes into that
+  callback's open `RenderPass`. Fill, skirt, and beam share it, switching
+  pipeline between draws. **`LevelRenderEvents.AFTER_RENDER_PASS`** rotates the
+  ring buffers.
 - A client arm swing is **`LivingEntity.swing(InteractionHand, SwingAnimation, boolean)`**.
   The wand uses `SwingAnimation.DEFAULT`.
 
@@ -486,8 +510,9 @@ the published snapshot into `SurfaceEmitter.emit`.
   no occluder subtract; published as `BeamSpan` with `WATER` / `LAVA` / `SOUL_SAND` /
   `MAGMA`).
 - `WorldOverlayManager.java`: three-layer setup (depth-off `FILLED` tops,
-  depth-on `SKIRT`, depth-off `BEAM` last), single draw at `END_MAIN` (ice/honey
-  composite; pond bottoms via crouch — see the translucent-phase decision),
-  one shared render pass and rotate-after-close, the through-walls debug aid, the
+  depth-on `SKIRT`, depth-off `BEAM` last), draw into the open `END_MAIN` pass
+  (ice/honey composite with Improved Transparency off; the OIT composite covers
+  the paint with it on — accepted limitation; pond bottoms via crouch — see the
+  translucent-phase decision), rotate on `AFTER_RENDER_PASS`, the through-walls debug aid, the
   `CLIENT_STOPPING`-vs-mixin GPU-cleanup trade-off, the camera-relative
   translate, and the use-key-edge-vs-`UseItemCallback` debounce.

@@ -31,7 +31,7 @@ const touchesRepoPlan = /(^|[\\/])PLAN\.md$/i.test(filePath);
 
 if (isEditTool && (touchesRepoPlan || touchesTempPlan)) {
   let reminder =
-    "Stage-gating reminder: every step needs its own enumerated in-game checklist (action -> exact on-screen result). Put docs-quality on the tracked TODO list.";
+    "Stage-gating reminder: each numbered in-game check (action -> expected result) covers a distinct runtime failure that step could introduce. Include launch, world load/unload, or resize only when the step could affect it. Keep the build gate separate. Put docs-quality on the tracked TODO list.";
   if (touchesRepoPlan) {
     reminder += " Avoid PLAN.md churn — significant design shifts only, or a short note.";
   }

@@ -2,7 +2,6 @@ package dev.kelianmao.mobwalk.client.overlay;
 
 
 import fi.dy.masa.malilib.util.StringUtils;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -62,7 +61,7 @@ public final class RadiusIndicatorOverlay implements Overlay {
   }
 
   @Override
-  public void render(GuiGraphicsExtractor graphics, DeltaTracker delta) {
+  public void render(GuiGraphicsExtractor graphics) {
     long remaining = expiresAt - System.currentTimeMillis();
     if (remaining <= 0) {
       return;

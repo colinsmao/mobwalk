@@ -15,7 +15,7 @@ Introduction video (YouTube):
 
 ## Requirements
 
-- Minecraft `26.3` with [Fabric Loader](https://fabricmc.net/use/installer/)
+- Minecraft `26.4` with [Fabric Loader](https://fabricmc.net/use/installer/)
 - [Fabric API](https://modrinth.com/mod/fabric-api), [MaLiLib](https://modrinth.com/mod/malilib), and [ModMenu](https://modrinth.com/mod/modmenu)
 
 MobWalk is purely client-side.
@@ -44,6 +44,7 @@ More details of each setting may be found in the menu tooltips.
 - The visual vs collision hitbox of honey is inconsistent horizontally as well as vertically; this is not adjusted for, since usually it is within the dilated radius, so is not visible.
 - Reachability assumes zero horizontal velocity. Otherwise this becomes modeling all of parkour. Most mobs do not make horizontal jumps, so the surfaces found are generally accurate.
 - Soul sand slows through a slab; currently this is not taken into account. (Same with honey etc)
+- Minecraft 26.4: If ice, slime blocks, or water obscure the paint, try turning off Improved Transparency in Video Settings (Fabric 0.170.1+26.4.1 limitation).
 
 ## AI usage
 

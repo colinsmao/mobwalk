@@ -38,13 +38,13 @@ default shape of every task.
    more small steps over a few large ones. If a step can't be validated and committed
    on its own, it's too big; split it. Add a docs-quality item to the plan's **tracked
    TODO list** (CreatePlan / TodoWrite) so it stays visible while you work.
-2. **Every step has its own enumerated in-game checklist.** A numbered list of concrete
-   `action → exact expected on-screen result` items (e.g. "right-click a slab → its
-   half-height top face is drawn, and *only* that block"). Writing the checklist is
-   part of writing the plan, so don't present a plan as ready until every step carries
-   one. **Keep it lean:** only cases that must be checked in-game (impossible or
-   meaningless as a unit test). Drop duplicates, variants of the same path, and anything
-   pure logic already covers.
+2. **Every step has its own enumerated in-game checklist.** Each concrete
+   `action → exact expected on-screen result` item covers a distinct runtime
+   failure the step's code or dependency changes could introduce. For example,
+   after changing how slab tops are emitted: "right-click a slab → its half-height
+   top face is drawn." Keep the checklist in the plan and limited to risks that
+   require in-game verification. Two modes merit separate coverage when they take
+   different affected runtime paths.
 3. **Validate in-game, then commit, before the next step.** The human runs the
    checklist in-game (`./gradlew runClient`) and ticks every box — then commit that
    step. Do not start the next step until the current one is validated and committed.
@@ -64,16 +64,18 @@ default shape of every task.
 **The procedure, every step:**
 
 1. **Write the step's enumerated checklist into the plan** — `action → expected
-   on-screen result`, plus a regression line.
+   on-screen result`. Include a regression check only when it covers a distinct
+   risk from this step.
 2. **When the step's code builds, surface that checklist verbatim** and hand it to
    the human to run in-game (`./gradlew runClient`). Pause until they confirm results.
    **Do not invoke `./gradlew runClient` (or `gradlew.bat runClient`) from the agent.**
 3. **Commit the step once its checklist passes in-game**, then move to the next step
    (see **Git / workflow**). One validated step → one commit.
 
-Every step's checklist also ends with the build gate (below) and inherits these
-**cross-cutting checks** (necessary, not sufficient): `runClient` launches with no
-log errors; no errors on world load/unload or window resize.
+Keep the **build gate** (below) separate from the numbered checklist. Include
+client launch, world load/unload, or window resize in the checklist when the step
+could affect that path. State what should keep working, e.g. "resize with a
+selection active → the overlay remains aligned to the selected blocks."
 
 **Enforcement hooks (`.cursor/hooks.json`).** Project [Cursor hooks](https://cursor.com/docs/hooks)
 back these rules mechanically, so they aren't honor-system only — do not treat them
@@ -83,8 +85,8 @@ as a substitute for actually validating in-game, and keep them working if you to
   **ask** carrying the checklist reminder — a hook can't verify you ran `runClient`,
   only force the pause, so the confirmation is on you.
 - `plan-checklist-nudge.js` (`preToolUse`) injects `additional_context` before each
-  `PLAN.md` or `*.plan.md` edit: every step needs its own enumerated in-game
-  checklist, docs-quality belongs on the tracked TODO list, and avoid plan churn.
+  `PLAN.md` or `*.plan.md` edit: scope each in-game item to a risk introduced by
+  that step, keep the build gate separate, track docs-quality, and avoid plan churn.
 - `prose-positive-nudge.js` (`preToolUse`) injects `additional_context` before each
   `.md` edit: write positive facts and replace stale sentences rather than padding.
 
@@ -119,7 +121,7 @@ A test that only agrees with an incomplete fix is useless.
 - **Build gate:** `./gradlew build` must pass (compiles + runs `test` +
   `fabric.mod.json` schema processing). This only proves **logic + compile** —
   everything visual is runtime-only and gated in-game (see Stage-gating).
-- **Mappings gotcha:** Minecraft `26.3` ships **non-obfuscated**, so Loom rejects
+- **Mappings gotcha:** Minecraft `26.4` ships **non-obfuscated**, so Loom rejects
   an explicit `mappings` line — do **not** add `loom.officialMojangMappings()` (or
   any `mappings ...`) to `build.gradle`, or the build fails with "Cannot use Mojang
   mappings in a non-obfuscated environment".
@@ -169,8 +171,8 @@ These apply to **any** feature, so they live here rather than in a subsystem gui
   entrypoint, and put client code in the Loom `client` source set
   (`splitEnvironmentSourceSets()`). Holds for *any* feature, incl. a future
   settings screen.
-- **`26.3` ≠ `1.21.x`, and is a real release.** Since `1.21.11` Minecraft uses a
-  year-based `YY.major.minor` scheme; `26.3` is current — do **not** "correct" it
+- **`26.4` ≠ `1.21.x`, and is a real release.** Since `1.21.11` Minecraft uses a
+  year-based `YY.major.minor` scheme; `26.4` is current — do **not** "correct" it
   to the old scheme. Class/package/API names often differ from what you remember
   (e.g. `Identifier`, not `ResourceLocation`). **Do not trust training-data
   knowledge for this version** — it postdates most cutoffs and the rendering API

@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
 public final class OverlayManager {
@@ -38,10 +37,10 @@ public final class OverlayManager {
     OVERLAYS.add(overlay);
   }
 
-  public static void render(GuiGraphicsExtractor graphics, DeltaTracker delta) {
+  public static void render(GuiGraphicsExtractor graphics) {
     for (Overlay overlay : OVERLAYS) {
       if (overlay.isVisible()) {
-        overlay.render(graphics, delta);
+        overlay.render(graphics);
       }
     }
   }
